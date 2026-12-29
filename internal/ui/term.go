@@ -3,7 +3,9 @@ package ui
 import (
 	"encoding/base64"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/JuxtaRYCT/wa/internal/engine"
@@ -116,6 +118,11 @@ func Run(e engine.Engine, open string) error {
 		a.openChat(open)
 	}
 
+	// When the window is closed, drafts are saved and copies of pictures deleted as well
+	closed := make(chan os.Signal, 1)
+	signal.Notify(closed, syscall.SIGHUP, syscall.SIGTERM)
+	defer signal.Stop(closed)
+
 	var last time.Time
 	var lastClick time.Time
 	var lastX, lastY int
@@ -163,6 +170,8 @@ func Run(e engine.Engine, open string) error {
 			soon = time.After(6 * time.Millisecond)
 		}
 		select {
+		case <-closed:
+			return nil
 		case <-soon:
 		case f := <-a.tasks:
 			f()
