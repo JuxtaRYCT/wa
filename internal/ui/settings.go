@@ -82,7 +82,7 @@ func (a *App) settingRows() []Row {
 		no("󰈉", "Without their text", "hide_text"),
 		no("󰒲", "Keep running to notify", "background"),
 		section("Chats"),
-		{Icon: "󰀼", Key: "keep_archived", Title: "Archived chats stay archived", Toggle: toggle(a.flag("keep_archived")), Do: func() { a.do(engine.Req{Do: "keep_archived", On: !a.flag("keep_archived")}, "") }},
+		{Icon: "󰀼", Key: "keep_archived", Title: "Archived chats stay archived", Toggle: toggle(a.st.Fact("keep_archived") != "0"), Do: func() { a.do(engine.Req{Do: "keep_archived", On: a.st.Fact("keep_archived") == "0"}, "") }},
 		yes("󰌷", "Previews for links you send", "previews"),
 		no("󰌐", "Don't show that you are typing", "quiet_typing"),
 		{Icon: "󰈉", Key: "invisible", Title: "Don't show that you are online", Toggle: toggle(a.flag("invisible")), Do: func() { a.flip("invisible"); a.do(engine.Req{Do: "presence", On: true}, "") }},

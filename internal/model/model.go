@@ -66,6 +66,12 @@ type Chat struct {
 // Muted tells whether the chat makes no noise now.
 func (c *Chat) Muted() bool { return c.MutedUntil < 0 || c.MutedUntil > time.Now().Unix() }
 
+// Empty tells whether this is only an entry for a person, without any message. Phones send one
+// for everybody you know, and don't show them as chats either.
+func (c *Chat) Empty() bool {
+	return c.Kind == Person && c.At == 0 && c.LastID == "" && c.Draft == "" && c.Unread == 0 && !c.Marked && c.Pinned == 0
+}
+
 // How far a message has come.
 const (
 	Failed = iota - 1

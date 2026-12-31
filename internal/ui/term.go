@@ -76,6 +76,14 @@ func Run(e engine.Engine, open string) error { return run(e, open, nil) }
 // dashboard. launch opens a chat elsewhere.
 func RunPanel(e engine.Engine, launch func(chat string)) error { return run(e, "", launch) }
 
+// Renew is what Run returns when there is a new version of this program to start instead.
+type Renew struct {
+	Chat string // that was open
+	Away bool   // nobody was looking at the window
+}
+
+func (Renew) Error() string { return "wa was updated" }
+
 func run(e engine.Engine, open string, launch func(string)) error {
 	if t := os.Getenv("TERM"); os.Getenv("COLORTERM") == "" && (strings.Contains(t, "ghostty") || strings.Contains(t, "kitty")) {
 		os.Setenv("COLORTERM", "truecolor") // pictures are numbered by color
@@ -108,8 +116,9 @@ func run(e engine.Engine, open string, launch func(string)) error {
 	defer a.Close()
 	a.launch = launch
 	if launch == nil {
-		a.Focus(true)
+		a.Focus(os.Getenv("WA_AWAY") == "")
 	}
+	os.Unsetenv("WA_AWAY")
 	a.Copy = func(text string) { pass("\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07") }
 	a.Notify = func(title, text string) {
 		plain := func(s string) string {
@@ -263,6 +272,9 @@ func run(e engine.Engine, open string, launch func(string)) error {
 				a.Mouse(m)
 			}
 		}
+	}
+	if a.renew {
+		return Renew{Chat: a.open, Away: !a.focused}
 	}
 	return nil
 }

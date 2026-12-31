@@ -206,6 +206,7 @@ func (a *App) drawMessages(c *Canvas, x, y, w, h int, ch *Chat) {
 	}
 	most := max(0, a.total-h)
 	a.scroll = max(0, min(a.scroll, most))
+	a.read(false)
 	if a.scroll >= most-h/2 && most > 0 && a.older != 1 && len(a.msgs) > 0 {
 		if before := len(a.msgs); a.older != 2 || true {
 			a.more()
@@ -217,7 +218,6 @@ func (a *App) drawMessages(c *Canvas, x, y, w, h int, ch *Chat) {
 	}
 	c.Hit(Hit{X: x, Y: y, W: w, H: h, Key: "messages", Do: func() { a.focus = "chat" }, Wheel: func(by int) {
 		a.scroll = max(0, min(a.scroll-by*3, max(0, a.total-a.view)))
-		a.read()
 	}})
 	if len(a.msgs) == 0 {
 		text := "No messages here yet. Say hello 👋"
@@ -285,7 +285,7 @@ func (a *App) drawMessages(c *Canvas, x, y, w, h int, ch *Chat) {
 		}
 		at := x + w - pillWidth(label) - 2
 		end := c.Pill(at, y+h-1, label, t.Ink, t.Accent, Bold)
-		c.Hit(Hit{X: at, Y: y + h - 1, W: end - at, H: 1, Key: "newest", Do: func() { a.scroll = 0; a.read() }})
+		c.Hit(Hit{X: at, Y: y + h - 1, W: end - at, H: 1, Key: "newest", Do: func() { a.scroll = 0 }})
 	}
 }
 
@@ -1090,7 +1090,6 @@ func (a *App) moveSel(by int) {
 		if c := a.byJID[a.open]; c != nil && (c.ReadOnly || c.Left) {
 			a.focus = "chat"
 		}
-		a.read()
 	} else {
 		a.more()
 	}
@@ -1161,7 +1160,6 @@ func (a *App) chatKey(k Key) {
 		return
 	case "pgdn":
 		a.scroll = max(0, a.scroll-a.view+2)
-		a.read()
 		return
 	case "home":
 		a.scroll = a.total
@@ -1205,7 +1203,6 @@ func (a *App) chatKey(k Key) {
 		return
 	case "G":
 		a.scroll, a.sel = 0, ""
-		a.read()
 		return
 	}
 	if m == nil {

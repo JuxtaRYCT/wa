@@ -839,6 +839,7 @@ func (r *Real) read(ctx context.Context, chat string) error {
 	}
 	at, key := r.last(chat)
 	r.st.Batch(func(tx store.Tx) error {
+		store.ReadUpTo(tx, chat, at.Unix())
 		store.Set(tx, chat, "unread", 0)
 		store.Set(tx, chat, "mentioned", false)
 		return store.Set(tx, chat, "marked", false)
@@ -863,6 +864,9 @@ func (r *Real) read(ctx context.Context, chat string) error {
 		if err := r.cli.MarkRead(ctx, ids, time.Now(), parse(all[0].KeyChat), parse(by)); err != nil {
 			return err
 		}
+	}
+	if !marked && len(groups) > 0 { // the receipts already say it to your other devices
+		return nil
 	}
 	return r.cli.SendAppState(ctx, appstate.BuildMarkChatAsRead(parse(chat), true, at, key))
 }

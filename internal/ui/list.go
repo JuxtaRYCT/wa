@@ -51,6 +51,9 @@ type List struct {
 
 func (l *List) set(rows []Row) {
 	key := l.key()
+	if len(l.rows) == 0 && len(rows) > 1 && rows[0].Key == "archived" {
+		l.sel = 1 // start with a chat
+	}
 	l.rows = rows
 	for i := range rows { // stay on the same entry when others move
 		if key != "" && rows[i].Key == key {
@@ -426,12 +429,6 @@ func (a *App) filters() []filter {
 		out = append(out, filter{"label" + l.ID, clean(l.Name)})
 	}
 	for _, c := range a.chats {
-		if c.Archived {
-			out = append(out, filter{"archived", "Archived"})
-			break
-		}
-	}
-	for _, c := range a.chats {
 		if c.Locked {
 			out = append(out, filter{"locked", "Locked"})
 			break
@@ -443,6 +440,15 @@ func (a *App) filters() []filter {
 func (a *App) drawFilters(c *Canvas, x, y, w int) int {
 	t, at := a.th, x
 	y++
+	if a.filter == "archived" { // a place of its own, not a selection from the list
+		st := fg(t.Text).with(Bold)
+		if a.hover == "leave" {
+			st.Fg = t.Accent
+		}
+		c.Text(x+1, y, "󰁍  Archived", st)
+		c.Hit(Hit{X: x, Y: y, W: w - 2, H: 1, Key: "leave", Tip: "Back to all chats", Do: func() { a.showChats("all") }})
+		return y + 1
+	}
 	for _, f := range a.filters() {
 		if at > x && at+pillWidth(f.name) > x+w-2 {
 			at, y = x, y+1
@@ -456,7 +462,7 @@ func (a *App) drawFilters(c *Canvas, x, y, w int) int {
 		}
 		end := c.Pill(at, y, f.name, text, bg, 0)
 		f := f
-		c.Hit(Hit{X: at, Y: y, W: end - at, H: 1, Key: "filter" + f.id, Do: func() { a.filter = f.id; a.list = List{} }, Menu: func(x, y int) {
+		c.Hit(Hit{X: at, Y: y, W: end - at, H: 1, Key: "filter" + f.id, Do: func() { a.showChats(f.id) }, Menu: func(x, y int) {
 			if strings.HasPrefix(f.id, "label") {
 				a.labelMenu(x, y, f.id[5:])
 			}
@@ -466,11 +472,16 @@ func (a *App) drawFilters(c *Canvas, x, y, w int) int {
 	return y + 1
 }
 
+func (a *App) showChats(filter string) { a.filter, a.list = filter, List{} }
+
 func (a *App) visibleChats() []*Chat {
 	var out []*Chat
 	words := strings.ToLower(strings.TrimSpace(a.query.String()))
 	for _, c := range a.chats {
 		if a.page == "channels" != (c.Kind == Channel) || c.Kind == Community {
+			continue
+		}
+		if c.Empty() && c.JID != a.open {
 			continue
 		}
 		if words != "" {
@@ -524,17 +535,30 @@ func (a *App) sideRows() []Row {
 		}
 		return out
 	}
-	var out []Row
+	var out, archive []Row
+	q := strings.TrimSpace(a.query.String())
 	for _, c := range a.visibleChats() {
-		out = append(out, a.chatRow(c))
+		if q != "" && c.Archived && !c.Locked {
+			archive = append(archive, a.chatRow(c))
+		} else {
+			out = append(out, a.chatRow(c))
+		}
 	}
-	if q := strings.TrimSpace(a.query.String()); q != "" && a.page == "chats" {
+	if q == "" && a.page == "chats" && a.filter == "all" {
+		if r := a.archiveRow(); r.Key != "" {
+			out = append([]Row{r}, out...)
+		}
+	}
+	if q != "" && a.page == "chats" {
 		if len(out) > 0 {
 			out = append([]Row{{Header: true, Title: "Chats"}}, out...)
 		}
+		if len(archive) > 0 {
+			out = append(append(out, Row{Header: true, Title: "Archived"}), archive...)
+		}
 		var people []Row
 		for _, p := range a.contacts() {
-			if a.byJID[p.JID] == nil && strings.Contains(strings.ToLower(p.Name()), strings.ToLower(q)) && len(people) < 8 {
+			if c := a.byJID[p.JID]; (c == nil || c.Empty()) && strings.Contains(strings.ToLower(p.Name()), strings.ToLower(q)) && len(people) < 8 {
 				j := p.JID
 				people = append(people, Row{Key: j, Avatar: j, Title: a.name(j), Sub: clean(p.About), Do: func() { a.openChat(j) }})
 			}
@@ -553,6 +577,27 @@ func (a *App) sideRows() []Row {
 		}
 	}
 	return out
+}
+
+// archiveRow stands above the chats and leads to the archived ones.
+func (a *App) archiveRow() Row {
+	all, news := 0, 0
+	for _, c := range a.chats {
+		if c.Archived && !c.Locked && c.Kind != Channel && c.Kind != Community && !c.Empty() {
+			all++
+			if c.Unread > 0 || c.Marked {
+				news++
+			}
+		}
+	}
+	if all == 0 {
+		return Row{}
+	}
+	r := Row{Key: "archived", Icon: "󰀼", Title: "Archived", Right: strconv.Itoa(all), Do: func() { a.showChats("archived") }}
+	if news > 0 {
+		r.Right = strconv.Itoa(news) + " new · " + r.Right
+	}
+	return r
 }
 
 func (a *App) foundRow(m *Msg) Row {
@@ -666,7 +711,7 @@ func (a *App) listKey(k Key) {
 		if a.page != "chats" {
 			a.setPage("chats")
 		} else if a.filter != "all" {
-			a.filter = "all"
+			a.showChats("all")
 		} else if a.open != "" {
 			a.focus = "text"
 		}

@@ -109,6 +109,9 @@ One small background process holds the connection, so several windows can be ope
 window and ends ten minutes after the last one, unless you turn on *Keep running to notify* in the settings or
 a status bar asks for the number of unread chats.
 
+What you read on your phone is read here too, and the other way round. After an update, open windows restart by
+themselves and keep their chat and draft.
+
 Your messages are in `~/.local/share/wa`, readable only by your user but not encrypted, so everybody who can use your
 account on this computer can read them. The same folder has the keys of this linked device: don't share it. `wa logout`
 unlinks the computer; delete the folder to remove the messages too.

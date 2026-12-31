@@ -361,10 +361,16 @@ func (r *Real) handle(raw any) {
 		chat := r.canon(e.JID)
 		r.st.Batch(func(tx store.Tx) error {
 			if e.Action.GetRead() {
-				store.Set(tx, chat, "unread", 0)
-				store.Set(tx, chat, "mentioned", false)
+				at := e.Action.GetMessageRange().GetLastMessageTimestamp()
+				if at == 0 {
+					at = e.Timestamp.Unix()
+				}
+				store.ReadUpTo(tx, chat, at)
+				return store.Set(tx, chat, "marked", false)
 			}
-			return store.Set(tx, chat, "marked", !e.Action.GetRead())
+			// A mark from before you last read it is over
+			_, err := tx.Exec(`UPDATE chats SET marked = 1 WHERE jid = ? AND read_at <= ?`, chat, e.Timestamp.Unix())
+			return err
 		})
 		r.send(News{Kind: "chats"})
 	case *events.Star:
@@ -503,20 +509,19 @@ func (r *Real) add(e *events.Message, m *Msg, live bool) {
 		forMe = forMe || j == r.me()
 	}
 	forMe = forMe || (m.Quote != nil && m.Quote.Mine)
-	isNew := false
+	isNew, seen := false, false
 	err := r.st.Batch(func(tx store.Tx) (err error) {
 		if isNew, err = store.Put(tx, m, bytes); err != nil || m.Chat == StatusChat {
 			return err
 		}
 		store.Touch(tx, m.Chat, "", m.At)
 		if live && isNew {
-			if m.Mine {
-				store.Set(tx, m.Chat, "unread", 0)
-				store.Set(tx, m.Chat, "marked", false)
+			if m.Mine { // who writes has read what was there
+				store.ReadUpTo(tx, m.Chat, m.At)
 			} else {
-				tx.Exec(`UPDATE chats SET unread = unread + 1, mentioned = max(mentioned, ?) WHERE jid = ?`, forMe, m.Chat)
-				var keep string
-				if tx.QueryRow(`SELECT value FROM facts WHERE key = 'keep_archived'`).Scan(&keep); keep != "1" {
+				seen = !store.Arrived(tx, m.Chat, m.At, forMe)
+				var keep string // WhatsApp keeps chats in the archive unless you changed that
+				if tx.QueryRow(`SELECT value FROM facts WHERE key = 'keep_archived'`).Scan(&keep); keep == "0" {
 					tx.Exec(`UPDATE chats SET archived = 0 WHERE jid = ?`, m.Chat)
 				}
 			}
@@ -534,7 +539,7 @@ func (r *Real) add(e *events.Message, m *Msg, live bool) {
 	if live {
 		r.send(News{Kind: "typing", Chat: m.Chat, Who: m.Sender})
 		r.send(News{Kind: "chat", Chat: m.Chat, ID: m.ID, On: isNew})
-		if isNew && !m.Mine {
+		if isNew && !m.Mine && !seen {
 			r.notify(m, forMe)
 		}
 	}
@@ -726,7 +731,7 @@ func (r *Real) undecryptable(e *events.UndecryptableMessage) {
 		isNew, err := store.Put(tx, m, nil)
 		store.Touch(tx, m.Chat, "", m.At)
 		if isNew && !m.Mine {
-			tx.Exec(`UPDATE chats SET unread = unread + 1 WHERE jid = ?`, m.Chat)
+			store.Arrived(tx, m.Chat, m.At, false)
 		}
 		return err
 	})
@@ -737,10 +742,14 @@ func (r *Real) receipt(e *events.Receipt) {
 	if len(e.MessageIDs) == 0 {
 		return
 	}
+	if e.IsFromMe && !e.IsGroup && !e.RecipientAlt.IsEmpty() && r.canon(e.Chat) != r.canon(e.RecipientAlt) {
+		r.cli.StoreLIDPNMapping(r.ctx, e.Chat, e.RecipientAlt)
+		r.know(e.Chat, e.RecipientAlt)
+	}
 	chat, who := r.canon(e.Chat), r.canon(e.Sender)
 	state := map[types.ReceiptType]int{types.ReceiptTypeDelivered: Delivered, types.ReceiptTypeRead: Read, types.ReceiptTypePlayed: Played}[e.Type]
-	switch e.Type {
-	case types.ReceiptTypeReadSelf, types.ReceiptTypePlayedSelf: // read on another device of yours
+	// Read on another device of yours. It says "read-self" only if you turned read receipts off.
+	if e.Type == types.ReceiptTypeReadSelf || e.Type == types.ReceiptTypePlayedSelf || e.IsFromMe && (e.Type == types.ReceiptTypeRead || e.Type == types.ReceiptTypePlayed) {
 		if chat == StatusChat {
 			for _, id := range e.MessageIDs {
 				r.st.SeeStatus(id)
@@ -749,13 +758,16 @@ func (r *Real) receipt(e *events.Receipt) {
 			return
 		}
 		r.st.Batch(func(tx store.Tx) error {
-			var after int
-			if last := r.st.Message(chat, e.MessageIDs[0]); last != nil {
-				tx.QueryRow(`SELECT count(*) FROM messages WHERE chat = ? AND mine = 0 AND kind != 'system' AND at > ?`, chat, last.At).Scan(&after)
+			var newest int64
+			for _, id := range e.MessageIDs { // in no particular order
+				var at int64
+				if tx.QueryRow(`SELECT at FROM messages WHERE chat = ? AND id = ?`, chat, id).Scan(&at) != nil {
+					at = e.Timestamp.Unix() // still on its way to this computer
+				}
+				newest = max(newest, at)
 			}
-			store.Set(tx, chat, "mentioned", false)
-			_, err := tx.Exec(`UPDATE chats SET unread = min(unread, ?), marked = 0 WHERE jid = ?`, after, chat)
-			return err
+			store.Touch(tx, chat, "", 0)
+			return store.ReadUpTo(tx, chat, newest)
 		})
 		r.send(News{Kind: "chats"})
 		return
@@ -862,9 +874,17 @@ func (r *Real) conversation(c *waHistorySync.Conversation, asked bool) {
 			store.SetPerson(tx, Contact{JID: chat, Full: name})
 		}
 		if !asked {
-			store.Set(tx, chat, "unread", int(c.GetUnreadCount()))
-			store.Set(tx, chat, "marked", c.GetMarkedAsUnread())
-			store.Set(tx, chat, "mentioned", c.GetUnreadMentionCount() > 0)
+			at := int64(max(c.GetConversationTimestamp(), c.GetLastMsgTimestamp()))
+			var read int64
+			tx.QueryRow(`SELECT read_at FROM chats WHERE jid = ?`, chat).Scan(&read)
+			if read == 0 || read < at { // what you read since then counts more than this copy
+				store.Set(tx, chat, "unread", int(c.GetUnreadCount()))
+				store.Set(tx, chat, "mentioned", c.GetUnreadMentionCount() > 0)
+				if c.GetUnreadCount() == 0 {
+					store.ReadUpTo(tx, chat, at)
+				}
+				store.Set(tx, chat, "marked", c.GetMarkedAsUnread())
+			}
 			store.Set(tx, chat, "archived", c.GetArchived())
 			store.Set(tx, chat, "pinned", int64(c.GetPinned())*1000)
 			store.Set(tx, chat, "locked", c.GetLocked())
@@ -1339,7 +1359,9 @@ func (r *Real) notify(m *Msg, forMe bool) {
 	}
 	var muted int64
 	r.st.Get(m.Chat, "muted", &muted)
-	if (muted < 0 || muted > now()) && !forMe {
+	var archived bool
+	r.st.Get(m.Chat, "archived", &archived)
+	if (muted < 0 || muted > now() || archived) && !forMe {
 		return
 	}
 	title, text := r.name(m.Sender), m.Summary()

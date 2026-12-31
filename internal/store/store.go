@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS chats(
   marked INTEGER NOT NULL DEFAULT 0, mentioned INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0, timer INTEGER NOT NULL DEFAULT 0, timer_set INTEGER NOT NULL DEFAULT 0,
   draft TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '', readonly INTEGER NOT NULL DEFAULT 0, left INTEGER NOT NULL DEFAULT 0, community INTEGER NOT NULL DEFAULT 0,
-  complete INTEGER NOT NULL DEFAULT 0);
+  complete INTEGER NOT NULL DEFAULT 0, read_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS messages(
   n INTEGER PRIMARY KEY, chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, mine INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
   text TEXT NOT NULL DEFAULT '', state INTEGER NOT NULL DEFAULT 0, starred INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
@@ -69,11 +69,35 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if _, err = db.Exec(schema); err != nil {
-		db.Close()
-		return nil, err
+	// A window and the background process may both be making or changing it right now
+	for i := 0; ; i++ {
+		if err = prepare(db); err == nil {
+			break
+		} else if i > 60 {
+			db.Close()
+			return nil, err
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	return &Store{DB: db, Dir: dir}, nil
+}
+
+func prepare(db *sql.DB) error {
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	// Stores from before read_at: chats without news were read up to their end
+	var known int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('chats') WHERE name = 'read_at'`).Scan(&known); err != nil || known == 1 {
+		return err
+	}
+	return (&Store{DB: db}).Batch(func(tx Tx) error {
+		if _, err := tx.Exec(`ALTER TABLE chats ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE chats SET read_at = at WHERE unread = 0`)
+		return err
+	})
 }
 
 func (s *Store) Close() error { return s.DB.Close() }

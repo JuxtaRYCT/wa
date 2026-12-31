@@ -21,6 +21,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -220,11 +221,89 @@ func TestHistory(t *testing.T) {
 	if c.Name != "~Ada" || c.Unread != 1 || !c.Archived || c.Pinned == 0 || c.Timer != 86400 {
 		t.Fatalf("%+v", c)
 	}
-	// A new message takes a chat out of the archive
+	// A new message leaves a chat in the archive, unless you chose otherwise on the phone
 	r.handle(from(ada, ada, "N1", text("new")))
-	if c := r.st.Chats()[0]; c.Archived || c.Unread != 2 {
+	if c := r.st.Chats()[0]; !c.Archived || c.Unread != 2 {
 		t.Fatalf("%+v", c)
 	}
+	r.st.SetFact("keep_archived", "0")
+	r.handle(from(ada, ada, "N2", text("new")))
+	if c := r.st.Chats()[0]; c.Archived || c.Unread != 3 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// What you read on the phone is read here too, in whatever order the news arrive.
+func TestReadElsewhere(t *testing.T) {
+	r := offline(t)
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	come := func(chat, by types.JID, id string, s int) {
+		e := from(chat, by, id, text(id))
+		e.Info.Timestamp = at(s)
+		r.handle(e)
+	}
+	seen := func(chat types.JID, kind types.ReceiptType, s int, ids ...string) {
+		m := types.MessageSource{Chat: chat, Sender: myself, IsFromMe: true, IsGroup: chat == crew}
+		r.handle(&events.Receipt{MessageSource: m, MessageIDs: ids, Timestamp: at(s), Type: kind})
+	}
+	mark := func(chat types.JID, read bool, last, s int) {
+		r.handle(&events.MarkChatAsRead{JID: chat, Timestamp: at(s), Action: &waSyncAction.MarkChatAsReadAction{Read: &read, MessageRange: &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: proto.Int64(at(last).Unix())}}})
+	}
+	want := func(what string, chat types.JID, unread int, marked bool) {
+		t.Helper()
+		for _, c := range r.st.Chats() {
+			if c.JID == chat.String() && (c.Unread != unread || c.Marked != marked) {
+				t.Fatalf("%s: %d unread, marked %v", what, c.Unread, c.Marked)
+			}
+		}
+	}
+	for i, id := range []string{"A1", "A2", "A3"} {
+		come(ada, ada, id, i)
+	}
+	want("three new", ada, 3, false)
+	seen(ada, types.ReceiptTypeRead, 10, "A1")
+	want("the first one read, with read receipts on", ada, 2, false)
+	seen(ada, types.ReceiptTypeReadSelf, 11, "A2", "A3", "A1")
+	want("all, in any order, with read receipts off", ada, 0, false)
+	if n, _ := r.st.Waiting(); n != 0 {
+		t.Fatal(n)
+	}
+	seen(ada, types.ReceiptTypeRead, 30, "A5", "A4")
+	come(ada, ada, "A4", 20)
+	come(ada, ada, "A5", 21)
+	want("read before the messages got here", ada, 0, false)
+	come(ada, ada, "A6", 40)
+	want("and a really new one", ada, 1, false)
+	seen(ada, types.ReceiptTypeRead, 41, "A2")
+	want("an old receipt changes nothing", ada, 1, false)
+	r.handle(&events.Receipt{MessageSource: types.MessageSource{Chat: ada, Sender: ada}, MessageIDs: []string{"A6"}, Timestamp: at(42), Type: types.ReceiptTypeRead})
+	want("neither does what others read", ada, 1, false)
+
+	come(crew, ada, "G1", 1)
+	come(crew, kai, "G2", 2)
+	seen(crew, types.ReceiptTypeRead, 5, "G2")
+	want("a group", crew, 0, false)
+	come(crew, kai, "G3", 50)
+	come(crew, myself, "G4", 51)
+	want("answered on the phone", crew, 0, false)
+
+	mark(ada, true, 40, 60)
+	want("marked as read", ada, 0, false)
+	mark(ada, false, 40, 70)
+	want("marked as unread", ada, 0, true)
+	come(ada, ada, "A7", 80)
+	mark(ada, true, 40, 75)
+	want("the mark goes, the newer message stays", ada, 1, false)
+	seen(ada, types.ReceiptTypeRead, 90, "A7")
+	mark(ada, false, 40, 70)
+	want("an old mark does not come back", ada, 0, false)
+
+	// The same person under the other address
+	other := types.NewJID("998877", types.HiddenUserServer)
+	come(kai, kai, "K1", 1)
+	r.handle(&events.Receipt{MessageSource: types.MessageSource{Chat: other, RecipientAlt: kai, Sender: myself, IsFromMe: true}, MessageIDs: []string{"K1"}, Timestamp: at(3), Type: types.ReceiptTypeRead})
+	want("other address", kai, 0, false)
 }
 
 func TestDisappearing(t *testing.T) {
@@ -277,7 +356,11 @@ func TestWindows(t *testing.T) {
 	var demo *Demo
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(dir, func() (e Engine, err error) { demo, err = NewDemo(dir); return demo, err })
+		err := Serve(dir, func() (e Engine, err error) { demo, err = NewDemo(dir); return demo, err })
+		if err != nil {
+			t.Log("serve:", err)
+		}
+		done <- err
 	}()
 	a, err := Dial(dir, nil)
 	if err != nil {
@@ -383,6 +466,44 @@ func TestWindows(t *testing.T) {
 }
 
 // ---- Media ----
+
+// Windows of different builds must not end each other's background process again and again.
+func TestBuilds(t *testing.T) {
+	dir, was, at := t.TempDir(), Version, Built
+	defer func() { Version, Built = was, at }()
+	Version, Built = "b", 2
+	done := make(chan error, 1)
+	go func() { done <- Serve(dir, func() (Engine, error) { return NewDemo(dir) }) }()
+	for i := 0; i < 100; i++ {
+		if _, err := os.Stat(socketPath(dir)); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, c := range []struct {
+		version string
+		built   int64
+	}{{"b", 2}, {"a", 1}, {"a", 2}} { // the same, an older one, and one from the same moment
+		Version, Built = c.version, c.built
+		r, err := Dial(dir, nil)
+		if err != nil {
+			t.Fatalf("%+v: %v", c, err)
+		}
+		r.Close()
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("an older window ended it: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	Version, Built = "a", 3
+	go Dial(dir, nil) // newer: the old process goes
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the old process stays")
+	}
+}
 
 func TestPrepare(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {

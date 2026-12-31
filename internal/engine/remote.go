@@ -25,14 +25,22 @@ import (
 type frame struct {
 	N       int    `json:",omitempty"` // number of the request
 	Version string `json:",omitempty"`
+	Built   int64  `json:",omitempty"`
 	Req     *Req   `json:",omitempty"`
 	Res     *Res   `json:",omitempty"`
 	Err     string `json:",omitempty"`
 	News    *News  `json:",omitempty"`
 }
 
-// Version changes with every build, so that a new wa replaces an old background process.
-var Version = "dev"
+// Version changes with every build, and Built is when that was. A new wa replaces an older
+// background process, but never the other way round: windows of two builds would end each
+// other's process for ever.
+var (
+	Version = "dev"
+	Built   int64
+)
+
+func newer(f frame) bool { return f.Built > Built || f.Built == Built && f.Version > Version }
 
 const patience = 10 * time.Minute // how long it stays without windows
 
@@ -60,6 +68,7 @@ func (w *window) write(f frame) error {
 
 // Serve is the background process.
 func Serve(dir string, start func() (Engine, error)) error {
+	hello := frame{Version: Version, Built: Built}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -203,7 +212,7 @@ func Serve(dir string, start func() (Engine, error)) error {
 		mu.Lock()
 		windows[w] = true
 		mu.Unlock()
-		w.write(frame{Version: Version})
+		w.write(hello)
 		go func() {
 			defer func() {
 				conn.Close()
@@ -346,12 +355,17 @@ func (r *Remote) reach(command []string) error {
 			in := json.NewDecoder(bufio.NewReader(conn))
 			var hello frame
 			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			if err = in.Decode(&hello); err == nil && hello.Version == Version {
+			if err = in.Decode(&hello); err == nil && (hello.Version == Version || newer(hello)) {
 				conn.SetReadDeadline(time.Time{})
 				r.mu.Lock()
 				r.conn = &window{conn: conn}
 				r.mu.Unlock()
 				go r.listen(in, command)
+				if len(command) > 0 && hello.Version != Version {
+					if f, err := os.Stat(command[0]); err == nil && f.ModTime().UnixNano() != Built { // this program was replaced
+						r.news <- News{Kind: "updated"}
+					}
+				}
 				return nil
 			}
 			if err == nil { // from an older build

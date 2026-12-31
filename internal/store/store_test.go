@@ -88,6 +88,57 @@ func TestAllWrites(t *testing.T) {
 	}
 }
 
+// A store from before read_at gets the column, and what was read stays read.
+func TestOldStore(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Batch(func(tx Tx) error {
+		Touch(tx, "read@x", "", 100)
+		Touch(tx, "new@x", "", 100)
+		return Set(tx, "new@x", "unread", 2)
+	})
+	if _, err := s.DB.Exec(`ALTER TABLE chats DROP COLUMN read_at`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	for i := 0; i < 2; i++ { // the second time there is nothing to do
+		if s, err = Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		var read, fresh int
+		s.Get("read@x", "read_at", &read)
+		s.Get("new@x", "read_at", &fresh)
+		if read != 100 || fresh != 0 {
+			t.Fatal(read, fresh)
+		}
+		s.Close()
+	}
+}
+
+// The first window and the background process open a new store at the same moment.
+func TestOpenTogether(t *testing.T) {
+	for round := 0; round < 10; round++ {
+		dir, errs := t.TempDir(), make(chan error, 6)
+		for i := 0; i < cap(errs); i++ {
+			go func() {
+				s, err := Open(dir)
+				if err == nil {
+					err = s.Close()
+				}
+				errs <- err
+			}()
+		}
+		for i := 0; i < cap(errs); i++ {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestPaging(t *testing.T) {
 	s := open(t)
 	s.Batch(func(tx Tx) error {

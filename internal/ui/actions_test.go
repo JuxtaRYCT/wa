@@ -10,6 +10,7 @@ import (
 
 	"github.com/JuxtaRYCT/wa/internal/engine"
 	. "github.com/JuxtaRYCT/wa/internal/model"
+	"github.com/JuxtaRYCT/wa/internal/store"
 )
 
 const trip = "120363000000000001@g.us"
@@ -231,7 +232,7 @@ func TestChatMenu(t *testing.T) {
 			t.Fatalf("%s: %+v", c.item, q)
 		}
 		if c.item == "Take out of the archive" {
-			b.click("All")
+			b.click("󰁍  Archived")
 		}
 	}
 	b.hasNot("Kai Lindqvist")
@@ -412,6 +413,81 @@ func TestNews(t *testing.T) {
 	b.d.Say(engine.News{Kind: "state", Who: engine.Offline})
 	b.wait()
 	b.has("Offline")
+}
+
+// What stands in the open chat is read, also when it comes in while you look at it.
+func TestReading(t *testing.T) {
+	b := start(t, 150, 40)
+	unread := func(chat string) (n int) { b.d.Store().Get(chat, "unread", &n); return }
+	comes := func(chat, id string) {
+		b.d.Store().Batch(func(tx store.Tx) error {
+			store.Put(tx, &Msg{Chat: chat, ID: id, Sender: chat, At: b.a.Now().Unix(), Kind: "text", Text: "text " + id}, nil)
+			store.Touch(tx, chat, "", b.a.Now().Unix())
+			store.Arrived(tx, chat, b.a.Now().Unix(), false)
+			return nil
+		})
+		b.a.news(engine.News{Kind: "chat", Chat: chat, ID: id, On: true})
+		b.screen()
+		b.wait()
+	}
+	ada := jid("0002")
+	b.a.openChat(ada)
+	b.screen()
+	b.wait()
+	comes(ada, "R1")
+	if n := unread(ada); n != 0 {
+		t.Fatalf("%d unread in the chat you look at", n)
+	}
+	b.a.Focus(false)
+	comes(ada, "R2")
+	if n := unread(ada); n != 1 {
+		t.Fatalf("read without anybody looking: %d", n)
+	}
+	b.keys("x") // some terminals don't tell that they have the focus
+	b.screen()
+	b.wait()
+	if n := unread(ada); n != 0 {
+		t.Fatalf("%d unread after typing", n)
+	}
+	b.a.reload()
+	b.a.do(engine.Req{Do: "unread", Chat: ada}, "")
+	b.wait()
+	b.screen()
+	b.wait()
+	if !b.a.byJID[ada].Marked {
+		t.Fatal("a mark that you just made has to stay")
+	}
+}
+
+func TestArchive(t *testing.T) {
+	b := start(t, 150, 40)
+	b.has("Archived")
+	b.hasNot("Theo Brandt")
+	if key := b.a.list.key(); key == "archived" {
+		t.Fatal("the first chat should be selected")
+	}
+	b.click("Archived")
+	b.has("󰁍  Archived", "Theo Brandt")
+	b.hasNot("Groups")
+	b.click("󰁍  Archived")
+	b.hasNot("Theo Brandt")
+	b.a.query.Set("theo")
+	s := b.screen()
+	if i, j := strings.Index(s, "Archived"), strings.Index(s, "Theo Brandt"); i < 0 || j < i {
+		t.Fatalf("no heading of its own:\n%s", s)
+	}
+	// Entries without a chat stay out of the list
+	b.a.query.Set("")
+	b.d.Store().Batch(func(tx store.Tx) error {
+		store.Touch(tx, jid("7777"), "Nobody Yet", 0)
+		return nil
+	})
+	b.a.reload()
+	for _, c := range b.a.visibleChats() {
+		if c.JID == jid("7777") {
+			t.Fatal("an empty entry in the list")
+		}
+	}
 }
 
 func TestVoice(t *testing.T) {

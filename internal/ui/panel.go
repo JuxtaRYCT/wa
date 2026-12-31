@@ -33,7 +33,7 @@ func (a *App) drawPanel(c *Canvas) {
 	hide := a.flag("hide_text")
 	var rows []Row
 	for _, ch := range a.chats {
-		if ch.Archived || ch.Locked || ch.Left || len(rows) > 60 && ch.Unread == 0 {
+		if ch.Archived || ch.Locked || ch.Left || ch.Empty() || len(rows) > 60 && ch.Unread == 0 {
 			continue
 		}
 		r := a.chatRow(ch)

@@ -32,6 +32,27 @@ func Set(tx Tx, jid, column string, value any) error {
 	return err
 }
 
+// ReadUpTo is called when you have seen a chat up to a moment (in seconds), here or on another
+// device. News of that can come before the messages themselves, so the moment is kept.
+func ReadUpTo(tx Tx, jid string, at int64) error {
+	var after int
+	if err := tx.QueryRow(`SELECT count(*) FROM messages WHERE chat = ? AND mine = 0 AND kind != 'system' AND at > ?`, jid, at).Scan(&after); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE chats SET read_at = ?1, unread = min(unread, ?2), marked = 0, mentioned = CASE WHEN ?2 = 0 THEN 0 ELSE mentioned END WHERE jid = ?3 AND read_at <= ?1`, at, after, jid)
+	return err
+}
+
+// Arrived counts a new message from somebody else. It says false if you already saw it on another device.
+func Arrived(tx Tx, jid string, at int64, forMe bool) bool {
+	r, err := tx.Exec(`UPDATE chats SET unread = unread + 1, mentioned = max(mentioned, ?) WHERE jid = ? AND read_at < ?`, b2i(forMe), jid, at)
+	if err != nil {
+		return false
+	}
+	n, _ := r.RowsAffected()
+	return n > 0
+}
+
 // Get reads one number or text of a chat.
 func (s *Store) Get(jid, column string, into any) {
 	s.DB.QueryRow(`SELECT `+column+` FROM chats WHERE jid = ?`, jid).Scan(into)
@@ -117,7 +138,7 @@ func (s *Store) Chats() []*Chat {
 // Waiting counts the chats with something new that is meant to reach you: not muted, not
 // archived, no channels. In a muted chat only mentions count.
 func (s *Store) Waiting() (chats, mentions int) {
-	s.DB.QueryRow(`SELECT count(*), coalesce(sum(mentioned), 0) FROM chats WHERE (unread > 0 OR marked = 1) AND archived = 0 AND locked = 0 AND left = 0
+	s.DB.QueryRow(`SELECT count(*), coalesce(sum(mentioned), 0) FROM chats WHERE (unread > 0 OR marked = 1) AND archived = 0 AND locked = 0 AND left = 0 AND community = 0
 		AND (muted = 0 OR muted > 0 AND muted < unixepoch() OR mentioned = 1) AND jid NOT LIKE '%@newsletter' AND jid != ?`, StatusChat).Scan(&chats, &mentions)
 	return
 }
@@ -155,13 +176,15 @@ func (s *Store) Merge(from, to string) bool {
 		}
 		do(`INSERT OR IGNORE INTO chats(jid) SELECT ? WHERE EXISTS (SELECT 1 FROM chats WHERE jid = ?)`, to, from)
 		do(`UPDATE chats SET at = max(chats.at, o.at), unread = chats.unread + o.unread, pinned = max(chats.pinned, o.pinned), archived = max(chats.archived, o.archived),
-			muted = CASE WHEN chats.muted = 0 THEN o.muted ELSE chats.muted END, timer = max(chats.timer, o.timer), timer_set = max(chats.timer_set, o.timer_set)
+			muted = CASE WHEN chats.muted = 0 THEN o.muted ELSE chats.muted END, timer = max(chats.timer, o.timer), timer_set = max(chats.timer_set, o.timer_set),
+			read_at = max(chats.read_at, o.read_at)
 			FROM (SELECT * FROM chats WHERE jid = ?) AS o WHERE chats.jid = ?`, from, to)
 		do(`DELETE FROM chats WHERE jid = ?`, from)
 		for _, t := range []string{"messages", "reactions", "receipts", "votes", "pins", "labeled"} {
 			do(`UPDATE OR IGNORE `+t+` SET chat = ? WHERE chat = ?`, to, from)
 			do(`DELETE FROM `+t+` WHERE chat = ?`, from)
 		}
+		do(`UPDATE chats SET unread = min(unread, (SELECT count(*) FROM messages WHERE chat = ?1 AND mine = 0 AND kind != 'system' AND at > chats.read_at)) WHERE jid = ?1`, to)
 		do(`UPDATE messages SET sender = ? WHERE sender = ?`, to, from)
 		do(`UPDATE messages SET body = json_set(body, '$.Sender', ?1, '$.Chat', chat) WHERE sender = ?1`, to)
 		do(`UPDATE OR IGNORE reactions SET sender = ? WHERE sender = ?`, to, from)

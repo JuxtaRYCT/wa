@@ -97,6 +97,7 @@ type App struct {
 	tasks   chan func()
 	dirty   bool
 	quit    bool
+	renew   bool // and start the new version in this place
 	moving  bool // stickers move
 	frame   int
 	pasted  strings.Builder
@@ -285,6 +286,12 @@ func (a *App) news(n engine.News) {
 			a.call = nil
 		}
 		a.reload()
+	case "updated":
+		if a.launch != nil || a.editing == nil && a.reply == nil && a.rec == nil && len(a.files) == 0 && len(a.over) == 0 {
+			a.renew, a.quit = true, true
+		} else {
+			a.toast("󰚰", "wa was updated", "ctrl+q, then open it again", nil)
+		}
 	case "show":
 		if a.launch == nil && n.Chat != "" {
 			a.openChat(n.Chat)
@@ -365,16 +372,18 @@ func (a *App) openChat(jid string) {
 	if c := a.byJID[jid]; c != nil && (c.ReadOnly || c.Left) {
 		a.focus = "chat"
 	}
-	a.read()
+	a.read(true)
 	a.dirty = true
 }
 
-// read marks the open chat as read, but only when you really look at it.
-func (a *App) read() {
+// read marks the open chat as read, but only when you really look at it. It is called for each
+// picture of the chat. A mark that you made by hand only goes away when you open the chat.
+func (a *App) read(opened bool) {
 	c := a.byJID[a.open]
-	if c == nil || !a.focused || a.scroll > 0 || (c.Unread == 0 && !c.Marked) {
+	if _, w, _ := a.layout(); c == nil || !a.focused || a.scroll > 0 || w <= 0 || (c.Unread == 0 && !(opened && c.Marked)) {
 		return
 	}
+	a.dirty = true
 	c.Unread, c.Marked, c.Mentioned = 0, false, false
 	a.ask(engine.Req{Do: "read", Chat: a.open}, func(engine.Res, error) {})
 }
@@ -405,9 +414,6 @@ func (a *App) reloadMessages(isNew bool) {
 	if a.scroll > 0 && isNew { // stay where you are reading
 		a.measure()
 		a.scroll += max(0, a.total-old)
-	}
-	if isNew {
-		a.read()
 	}
 	a.dirty = true
 }
@@ -564,12 +570,18 @@ func (a *App) Focus(on bool) {
 	}
 	if on {
 		a.pics.resend()
-		a.read()
 	} else {
 		a.stopTyping()
 	}
 	a.ask(engine.Req{Do: "focus", On: on, Who: a.id}, func(engine.Res, error) {})
 	a.dirty = true
+}
+
+// here: who types or clicks is looking, also if the terminal did not tell that it has the focus.
+func (a *App) here() {
+	if !a.focused {
+		a.Focus(true)
+	}
 }
 
 func (a *App) Close() {
@@ -771,6 +783,7 @@ func (a *App) drawToasts(c *Canvas) {
 // Press handles a key.
 func (a *App) Press(k Key) {
 	a.dirty = true
+	a.here()
 	if a.launch != nil {
 		a.list.Key(k)
 		return
@@ -860,6 +873,9 @@ func (a *App) Paste(s string) {
 func (a *App) Mouse(m Mouse) {
 	if a.c == nil {
 		return
+	}
+	if m.Do == "click" || m.Do == "double" || m.Do == "menu" {
+		a.here()
 	}
 	a.mx, a.my = m.X, m.Y
 	any := func(*Hit) bool { return true }

@@ -58,8 +58,21 @@ func folder() string {
 }
 
 func main() {
-	engine.Version = build()
+	engine.Version, engine.Built = build()
 	if err := run(os.Args[1:]); err != nil {
+		var renew ui.Renew
+		if exe, wrong := os.Executable(); wrong == nil && errors.As(err, &renew) {
+			args := []string{exe}
+			if len(os.Args) == 2 && os.Args[1] == "panel" {
+				args = append(args, "panel")
+			} else if renew.Chat != "" {
+				args = append(args, renew.Chat)
+			}
+			if renew.Away {
+				os.Setenv("WA_AWAY", "1")
+			}
+			err = syscall.Exec(exe, args, os.Environ())
+		}
 		var quiet silent
 		if errors.As(err, &quiet) {
 			os.Exit(1)
@@ -74,16 +87,16 @@ type silent struct{}
 func (silent) Error() string { return "" }
 
 // build names this program, so that a newer one replaces the background process.
-func build() string {
+func build() (string, int64) {
 	exe, err := os.Executable()
 	if err != nil {
-		return "unknown"
+		return "unknown", 0
 	}
 	f, err := os.Stat(exe)
 	if err != nil {
-		return "unknown"
+		return "unknown", 0
 	}
-	return fmt.Sprintf("%s-%d-%d", version(), f.Size(), f.ModTime().Unix())
+	return fmt.Sprintf("%s-%d-%d", version(), f.Size(), f.ModTime().Unix()), f.ModTime().UnixNano()
 }
 func version() string {
 	if i, ok := debug.ReadBuildInfo(); ok && i.Main.Version != "" {
@@ -126,7 +139,12 @@ func run(args []string) error {
 			os.Truncate(filepath.Join(dir, "wa.log"), 0)
 		}
 		signal.Ignore(syscall.SIGHUP)
-		return engine.Serve(dir, func() (engine.Engine, error) { return engine.NewReal(dir, log) })
+		return engine.Serve(dir, func() (engine.Engine, error) {
+			if os.Getenv("WA_DEMO") != "" { // to try windows without an account
+				return engine.NewDemo(dir)
+			}
+			return engine.NewReal(dir, log)
+		})
 	case "stop":
 		r, err := engine.Dial(dir, nil)
 		if err != nil {
@@ -217,7 +235,7 @@ func script(r engine.Engine, cmd string, args []string) (bool, error) {
 	case "chats", "unread":
 		var out []*Chat
 		for _, c := range st.Chats() {
-			if cmd == "chats" && !c.Archived && !c.Locked || cmd == "unread" && (c.Unread > 0 || c.Marked) && !c.Muted() && !c.Archived && !c.Locked {
+			if cmd == "chats" && !c.Archived && !c.Locked && !c.Empty() || cmd == "unread" && (c.Unread > 0 || c.Marked) && !c.Muted() && !c.Archived && !c.Locked {
 				out = append(out, c)
 			}
 		}
