@@ -114,6 +114,14 @@ func (s *Store) Chats() []*Chat {
 	return out
 }
 
+// Waiting counts the chats with something new that is meant to reach you: not muted, not
+// archived, no channels. In a muted chat only mentions count.
+func (s *Store) Waiting() (chats, mentions int) {
+	s.DB.QueryRow(`SELECT count(*), coalesce(sum(mentioned), 0) FROM chats WHERE (unread > 0 OR marked = 1) AND archived = 0 AND locked = 0 AND left = 0
+		AND (muted = 0 OR muted > 0 AND muted < unixepoch() OR mentioned = 1) AND jid NOT LIKE '%@newsletter' AND jid != ?`, StatusChat).Scan(&chats, &mentions)
+	return
+}
+
 // Unread lists messages from others that you have not seen, newest first.
 func (s *Store) Unread(chat string, n int) []*Msg {
 	return s.pick(`WHERE m.chat = ? AND m.mine = 0 AND m.kind != 'system' ORDER BY m.at DESC, m.n DESC LIMIT ?`, chat, n)

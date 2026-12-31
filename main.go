@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
@@ -26,6 +27,7 @@ const usage = `wa: WhatsApp in the terminal
 
   wa                         open it; the first time, scan the QR code with your phone
   wa NAME                    open it with a chat, like: wa ada
+  wa panel                   only what is new, for a corner of your screen
   wa --demo                  look around with made-up people, without an account
 
 For scripts:
@@ -143,6 +145,9 @@ func run(args []string) error {
 		return err
 	}
 	defer r.Close()
+	if cmd == "panel" && len(args) == 1 {
+		return panel(r, exe)
+	}
 	if done, err := script(r, cmd, args); done {
 		return err
 	}
@@ -156,6 +161,25 @@ func run(args []string) error {
 		}
 	}
 	return ui.Run(r, open)
+}
+
+// panel opens chats in a tmux window named wa, or in its own place without tmux.
+func panel(r engine.Engine, exe string) error {
+	if os.Getenv("TMUX") != "" {
+		return ui.RunPanel(r, func(chat string) {
+			r.Do(context.Background(), engine.Req{Do: "show", Chat: chat})
+			exec.Command("tmux", "new-window", "-S", "-n", "wa", exe, chat).Run()
+		})
+	}
+	for {
+		chosen := ""
+		if err := ui.RunPanel(r, func(chat string) { chosen = chat; syscall.Kill(os.Getpid(), syscall.SIGTERM) }); err != nil || chosen == "" {
+			return err
+		}
+		if err := ui.Run(r, chosen); err != nil {
+			return err
+		}
+	}
 }
 
 // ready waits until the connection stands.

@@ -105,6 +105,7 @@ type App struct {
 	Open    func(string) error
 	Now     func() time.Time
 	Compact bool
+	launch  func(chat string) // set in the small panel: opens a chat in the big window
 }
 
 // News2 is a call that rings.
@@ -152,7 +153,6 @@ func New(e engine.Engine, write func(string)) *App {
 	}
 	a.query.One = true
 	a.reload()
-	a.ask(engine.Req{Do: "focus", On: true, Who: a.id}, func(engine.Res, error) {})
 	a.ask(engine.Req{Do: "state"}, func(r engine.Res, err error) {
 		if err == nil {
 			a.news(engine.News{Kind: "state", Who: r.Names[0], Text: r.Text, ID: r.ID})
@@ -285,7 +285,14 @@ func (a *App) news(n engine.News) {
 			a.call = nil
 		}
 		a.reload()
+	case "show":
+		if a.launch == nil && n.Chat != "" {
+			a.openChat(n.Chat)
+		}
 	case "notify":
+		if a.launch != nil {
+			return
+		}
 		if n.Chat == a.open && a.focused && a.page != "status" || a.st.Fact("notify") == "0" {
 			return
 		}
@@ -551,6 +558,10 @@ func (a *App) Resize(w, h int) {
 // Focus is called when the terminal window gets or loses the focus.
 func (a *App) Focus(on bool) {
 	a.focused = on
+	if a.launch != nil { // the panel is only there, nobody reads in it
+		a.dirty = true
+		return
+	}
 	if on {
 		a.pics.resend()
 		a.read()
@@ -642,6 +653,10 @@ func (a *App) Draw() *Canvas {
 	a.dirty = false
 	if a.w < 24 || a.h < 8 {
 		c.Fit(0, 0, a.w, "wa needs more room", fg(t.Soft))
+		return c
+	}
+	if a.launch != nil {
+		a.drawPanel(c)
 		return c
 	}
 	if a.state == engine.Unlinked {
@@ -756,6 +771,10 @@ func (a *App) drawToasts(c *Canvas) {
 // Press handles a key.
 func (a *App) Press(k Key) {
 	a.dirty = true
+	if a.launch != nil {
+		a.list.Key(k)
+		return
+	}
 	if len(a.over) > 0 {
 		top := a.over[len(a.over)-1]
 		if !top.Key(a, k) && (k.Name == "esc" || k.Name == "ctrl+c") {

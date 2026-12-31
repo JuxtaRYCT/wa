@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 
@@ -359,6 +360,16 @@ func TestWindows(t *testing.T) {
 	demo.Get(&Msg{Chat: num(3), Sender: num(3), Kind: "text", Text: "hi"})
 	if x, y := wait(a, "notify"), wait(b, "notify"); x.On || y.On {
 		t.Fatal("no note while you look at a window")
+	}
+	// The number of chats with something new, for a ribbon
+	time.Sleep(400 * time.Millisecond)
+	data, _ := os.ReadFile(filepath.Join(dir, "unread"))
+	if n, m := demo.st.Waiting(); n == 0 || string(data) != fmt.Sprintf("%d %d 1\n", n, m) {
+		t.Fatalf("%q, but %d %d", data, n, m)
+	}
+	a.Do(ctx, Req{Do: "show", Chat: num(4)})
+	if n := wait(b, "show"); n.Chat != num(4) {
+		t.Fatal(n)
 	}
 	a.Do(ctx, Req{Do: "quit"})
 	select {

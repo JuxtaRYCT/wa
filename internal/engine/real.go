@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ type Real struct {
 	retry  map[string]chan string // message -> new address of its file
 	calls  map[string]types.JID
 	online bool
+	asked  map[appstate.WAPatchName]time.Time // when your phone was asked for a copy of these settings
 }
 
 // NewReal opens the keys of this device and connects.
@@ -289,6 +291,7 @@ func (r *Real) handle(raw any) {
 	case *events.OfflineSyncCompleted:
 		r.send(News{Kind: "progress"})
 		r.send(News{Kind: "chats"})
+		time.AfterFunc(20*time.Second, debug.FreeOSMemory) // catching up needs much more than waiting
 	case *events.ChatPresence:
 		chat, who := r.canon(e.Chat), r.canon(e.Sender)
 		text := ""
@@ -397,6 +400,8 @@ func (r *Real) handle(raw any) {
 			r.presence(r.online)
 		}
 		r.send(News{Kind: "chats"})
+	case *events.AppStateSyncError:
+		r.recoverSettings(e)
 	case *events.Blocklist, *events.BlocklistChange:
 		go r.blocked()
 	case *events.CallOffer:
@@ -420,6 +425,28 @@ func (r *Real) handle(raw any) {
 	case *events.MediaRetry:
 		r.retried(e)
 	}
+}
+
+// recoverSettings helps when the pins, mutes and stars on WhatsApp's servers don't add up.
+// Then only your phone knows them, and it sends a copy when it is asked.
+func (r *Real) recoverSettings(e *events.AppStateSyncError) {
+	if !errors.Is(e.Error, appstate.ErrMismatchingLTHash) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.asked == nil {
+		r.asked = map[appstate.WAPatchName]time.Time{}
+	}
+	if time.Since(r.asked[e.Name]) < 6*time.Hour {
+		return
+	}
+	r.asked[e.Name] = time.Now()
+	go func() {
+		if _, err := r.cli.SendPeerMessage(r.ctx, whatsmeow.BuildAppStateRecoveryRequest(e.Name)); err != nil {
+			r.log.Warnf("asking the phone for %s: %v", e.Name, err)
+		}
+	}()
 }
 
 func (r *Real) set(jid types.JID, column string, value any) {
@@ -1111,6 +1138,13 @@ func (r *Real) catchUp() {
 	}
 	r.blocked()
 	r.send(News{Kind: "chats"})
+	for _, name := range appstate.AllPatchNames { // settings that never arrived
+		if version, _, err := r.cli.Store.AppState.GetAppStateVersion(r.ctx, string(name)); err == nil && version == 0 {
+			if err := r.cli.FetchAppState(r.ctx, name, true, false); err != nil {
+				r.recoverSettings(&events.AppStateSyncError{Name: name, Error: err})
+			}
+		}
+	}
 }
 
 func (r *Real) blocked() {

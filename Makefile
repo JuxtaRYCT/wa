@@ -11,6 +11,7 @@ install: build
 test:
 	go vet ./...
 	go test -race ./...
+	go test ./internal/ui -run Quick # times mean nothing with -race
 
 # Pictures of all screens, with made-up people (needs Python with Pillow, on a Mac)
 shots:

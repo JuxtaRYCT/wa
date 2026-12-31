@@ -93,10 +93,21 @@ wa search ferry
 
 A name that fits more than one chat is refused, so a message never goes to the wrong person by guessing.
 
+### In tmux, a status bar or a dashboard
+
+`wa panel` is a small list of the newest chats that needs no more than 30 columns. A click or `enter` opens the chat in
+a tmux window.
+
+The background process writes `~/.local/share/wa/unread` with three numbers: chats with something new, how many of
+them mention you, and 1 if this computer is linked. When the numbers change it runs `~/.config/wa/on-unread CHATS MENTIONS`,
+if you made such a program. To keep it connected while no window is open, touch `~/.local/share/wa/asked` at least
+every three minutes and start `wa serve` if it is not running.
+
 ## How it works
 
 One small background process holds the connection, so several windows can be open at once. It starts with the first
-window and ends ten minutes after the last one, unless you turn on *Keep running to notify* in the settings.
+window and ends ten minutes after the last one, unless you turn on *Keep running to notify* in the settings or
+a status bar asks for the number of unread chats.
 
 Your messages are in `~/.local/share/wa`, readable only by your user but not encrypted, so everybody who can use your
 account on this computer can read them. The same folder has the keys of this linked device: don't share it. `wa logout`

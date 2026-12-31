@@ -20,12 +20,20 @@ type Info struct {
 	group *GroupInfo
 	subs  []string
 	asks  []string
+	both  []*GroupInfo // groups you share with a person
 }
 
 func (a *App) newInfo(jid string) *Info {
 	i := &Info{jid: jid, group: a.st.Group(jid)}
 	switch KindOf(jid) {
 	case Person:
+		for _, g := range a.st.Groups() {
+			for _, m := range g.Members {
+				if m.JID == jid && !g.IsParent {
+					i.both = append(i.both, g)
+				}
+			}
+		}
 		a.ask(engine.Req{Do: "person", Who: jid}, func(r engine.Res, err error) {
 			if err == nil {
 				json.Unmarshal(r.Data, &i.about)
@@ -254,13 +262,8 @@ func (a *App) infoRows(i *Info, w int) []Row {
 		quiet := a.st.Quiet()[jid]
 		add(true, Row{Icon: "󰺕", Title: "Hide their status", Toggle: toggle(quiet), Do: go_(engine.Req{Do: "quiet", Who: jid, On: !quiet}, "")})
 		var common []Row
-		for _, g := range a.st.Groups() {
-			for _, m := range g.Members {
-				if m.JID == jid && !g.IsParent {
-					g := g
-					common = append(common, Row{Key: g.JID, Avatar: g.JID, Title: a.name(g.JID), Sub: fmt.Sprintf("%d members", len(g.Members)), Do: func() { a.openChat(g.JID) }})
-				}
-			}
+		for _, g := range i.both {
+			common = append(common, Row{Key: g.JID, Avatar: g.JID, Title: a.name(g.JID), Sub: fmt.Sprintf("%d members", len(g.Members)), Do: func() { a.openChat(g.JID) }})
 		}
 		add(len(common) > 0, Row{Header: true, Title: "Groups you share"})
 		out = append(out, common...)

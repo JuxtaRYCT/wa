@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -115,7 +116,15 @@ func Serve(dir string, start func() (Engine, error)) error {
 	}
 	var once sync.Once
 	finish := func() { once.Do(func() { close(end); listener.Close() }) }
-	background := func() bool { return eng.Store().Fact("background") == "1" }
+	// It also stays while something else shows the unread chats and touches the file "asked"
+	background := func() bool {
+		if f, err := os.Stat(filepath.Join(dir, "asked")); err == nil && time.Since(f.ModTime()) < 3*time.Minute && linked(eng) {
+			return true
+		}
+		return eng.Store().Fact("background") == "1"
+	}
+	count := make(chan struct{}, 1)
+	go counter(dir, eng, count, end)
 	go func() {
 		for {
 			select {
@@ -135,6 +144,12 @@ func Serve(dir string, start func() (Engine, error)) error {
 	}()
 	go func() {
 		for n := range eng.Events() {
+			if n.Kind == "chats" || n.Kind == "chat" || n.Kind == "state" {
+				select {
+				case count <- struct{}{}:
+				default:
+				}
+			}
 			mu.Lock()
 			all := make([]*window, 0, len(windows))
 			for w := range windows {
@@ -157,7 +172,7 @@ func Serve(dir string, start func() (Engine, error)) error {
 				if looking || tell != nil && tell.last == 0 { // scripts are windows that nobody looks at
 					tell = nil
 				}
-				if tell == nil && !looking && eng.Store().Fact("notify") != "0" {
+				if tell == nil && !looking && eng.Store().Fact("background") == "1" && eng.Store().Fact("notify") != "0" {
 					text := n.Text
 					if eng.Store().Fact("hide_text") == "1" {
 						text = "New message"
@@ -218,6 +233,17 @@ func Serve(dir string, start func() (Engine, error)) error {
 					w.write(frame{N: f.N, Res: &Res{}})
 					continue
 				}
+				if f.Req.Do == "show" { // a panel wants the big window to open a chat
+					mu.Lock()
+					for o := range windows {
+						if o != w {
+							go o.write(frame{News: &News{Kind: "show", Chat: f.Req.Chat}})
+						}
+					}
+					mu.Unlock()
+					w.write(frame{N: f.N, Res: &Res{}})
+					continue
+				}
 				if f.Req.Do == "quit" {
 					w.write(frame{N: f.N, Res: &Res{}})
 					finish()
@@ -233,6 +259,55 @@ func Serve(dir string, start func() (Engine, error)) error {
 				}()
 			}
 		}()
+	}
+}
+
+func linked(eng Engine) bool {
+	s, err := eng.Do(context.Background(), Req{Do: "state"})
+	return err == nil && len(s.Names) == 1 && s.Names[0] != Unlinked
+}
+
+// counter keeps the file "unread" up to date: chats with something new, how many of them
+// mention you, and whether an account is linked. When the numbers change it runs
+// ~/.config/wa/on-unread, if there is such a program.
+func counter(dir string, eng Engine, wake, end <-chan struct{}) {
+	was := ""
+	for {
+		chats, mentions := eng.Store().Waiting()
+		is := 0
+		if linked(eng) {
+			is = 1
+		}
+		if now := fmt.Sprintf("%d %d %d\n", chats, mentions, is); now != was {
+			was = now
+			path := filepath.Join(dir, "unread")
+			if os.WriteFile(path+".new", []byte(now), 0o600) == nil {
+				os.Rename(path+".new", path)
+			}
+			config := os.Getenv("XDG_CONFIG_HOME")
+			if home, err := os.UserHomeDir(); config == "" && err == nil {
+				config = filepath.Join(home, ".config")
+			}
+			if hook := filepath.Join(config, "wa", "on-unread"); config != "" {
+				if f, err := os.Stat(hook); err == nil && f.Mode()&0o111 != 0 && !f.IsDir() {
+					c := exec.Command(hook, strconv.Itoa(chats), strconv.Itoa(mentions))
+					if c.Start() == nil {
+						go c.Wait()
+					}
+				}
+			}
+		}
+		select {
+		case <-wake:
+		case <-time.After(time.Minute): // the time of a mute can end
+		case <-end:
+			return
+		}
+		select { // news come in crowds
+		case <-time.After(250 * time.Millisecond):
+		case <-end:
+			return
+		}
 	}
 }
 

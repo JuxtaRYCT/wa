@@ -70,7 +70,13 @@ func styleOf(s Style) tcell.Style {
 }
 
 // Run shows the app in the terminal until you quit.
-func Run(e engine.Engine, open string) error {
+func Run(e engine.Engine, open string) error { return run(e, open, nil) }
+
+// RunPanel shows only the chats with something new and the newest ones, for a corner of a
+// dashboard. launch opens a chat elsewhere.
+func RunPanel(e engine.Engine, launch func(chat string)) error { return run(e, "", launch) }
+
+func run(e engine.Engine, open string, launch func(string)) error {
 	if t := os.Getenv("TERM"); os.Getenv("COLORTERM") == "" && (strings.Contains(t, "ghostty") || strings.Contains(t, "kitty")) {
 		os.Setenv("COLORTERM", "truecolor") // pictures are numbered by color
 	}
@@ -100,6 +106,10 @@ func Run(e engine.Engine, open string) error {
 	}
 	a := New(e, raw)
 	defer a.Close()
+	a.launch = launch
+	if launch == nil {
+		a.Focus(true)
+	}
 	a.Copy = func(text string) { pass("\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07") }
 	a.Notify = func(title, text string) {
 		plain := func(s string) string {
